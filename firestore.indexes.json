@@ -1,0 +1,327 @@
+{
+ "indexes": [
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "category",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "isShort",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "views",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "category",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "views",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "isShort",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "views",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "trending",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "category",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "trending",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "isShort",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "trending",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "searchTerms",
+     "arrayConfig": "CONTAINS"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "ownerId",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "ownerId",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "published",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "videos",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "publishAt",
+     "order": "ASCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "chats",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "members",
+     "arrayConfig": "CONTAINS"
+    },
+    {
+     "fieldPath": "lastAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "posts",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "ownerId",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "membersOnly",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "posts",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "ownerId",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  },
+  {
+   "collectionGroup": "lives",
+   "queryScope": "COLLECTION",
+   "fields": [
+    {
+     "fieldPath": "active",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "visibility",
+     "order": "ASCENDING"
+    },
+    {
+     "fieldPath": "createdAt",
+     "order": "DESCENDING"
+    }
+   ]
+  }
+ ],
+ "fieldOverrides": []
+}

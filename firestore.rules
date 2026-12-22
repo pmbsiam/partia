@@ -1,0 +1,166 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function me(uid) { return signedIn() && request.auth.uid == uid; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function isMember(cid) { return signedIn() && exists(/databases/$(db)/documents/channels/$(cid)/members/$(request.auth.uid)); }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create, update: if me(uid);
+      match /private/{d} { allow read, write: if me(uid); }
+      match /saved/{v} { allow read, write: if me(uid); }
+      match /subscriptions/{c} { allow read, write: if me(uid); }
+      match /notifications/{n} { allow read, delete: if me(uid); }
+    }
+    // Contact discovery: exact hash lookup only, never listable.
+    match /emailIndex/{hash} {
+      allow get: if signedIn();
+      allow create, update: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.auth.token.email != null
+        && hash == hashing.sha256(request.auth.token.email.lower()).toHexString().lower();
+    }
+
+    match /channels/{cid} {
+      allow read: if signedIn();
+      allow create: if me(cid) && request.resource.data.subscribers == 0;
+      allow update: if me(cid) && !changed().hasAny(['subscribers']);
+      match /subs/{uid} {
+        allow read: if me(uid) || me(cid);
+        allow create, update, delete: if me(uid);
+      }
+      match /members/{uid} {
+        allow read: if me(uid) || me(cid);
+        allow create, update, delete: if me(cid);
+      }
+    }
+
+    match /videos/{vid} {
+      function owner() { return signedIn() && resource.data.ownerId == request.auth.uid; }
+      allow get: if signedIn() && (owner()
+        || (resource.data.published && resource.data.visibility in ['public', 'unlisted'])
+        || (resource.data.published && resource.data.visibility == 'members' && isMember(resource.data.ownerId)));
+      allow list: if signedIn() && (owner()
+        || (resource.data.published && resource.data.visibility == 'public')
+        || (resource.data.published && resource.data.visibility == 'members' && isMember(resource.data.ownerId)));
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.views == 0 && request.resource.data.likes == 0
+        && request.resource.data.dislikes == 0 && request.resource.data.commentCount == 0
+        && request.resource.data.trending == 0 && request.resource.data.renditions.size() <= 1
+        && request.resource.data.captions.size() == 0;
+      allow update: if owner() && changed().hasOnly(
+        ['title', 'description', 'category', 'tags', 'searchTerms', 'visibility', 'publishAt', 'published', 'thumb']);
+      allow delete: if owner();
+
+      function canSee() {
+        let v = get(/databases/$(db)/documents/videos/$(vid)).data;
+        return signedIn() && (v.ownerId == request.auth.uid
+          || (v.published && v.visibility in ['public', 'unlisted'])
+          || (v.published && v.visibility == 'members' && isMember(v.ownerId)));
+      }
+      match /reactions/{uid} {
+        allow read: if me(uid);
+        allow create, update: if me(uid) && canSee() && request.resource.data.value in [1, -1];
+        allow delete: if me(uid);
+      }
+      match /comments/{id} {
+        allow read: if canSee();
+        allow create: if canSee() && request.resource.data.uid == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 2000;
+        allow delete: if signedIn() && (resource.data.uid == request.auth.uid
+          || get(/databases/$(db)/documents/videos/$(vid)).data.ownerId == request.auth.uid);
+      }
+    }
+
+    match /reports/{id} { allow create: if signedIn() && request.resource.data.by == request.auth.uid; }
+
+    match /posts/{pid} {
+      allow read: if signedIn() && (resource.data.ownerId == request.auth.uid
+        || !resource.data.membersOnly || isMember(resource.data.ownerId));
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      match /votes/{uid} {
+        allow read: if me(uid);
+        allow create: if me(uid) && request.resource.data.option is int
+          && request.resource.data.option >= 0 && request.resource.data.option < 4;
+      }
+    }
+
+    match /chats/{chat} {
+      function member() { return signedIn() && request.auth.uid in resource.data.members; }
+      function admin() { return signedIn() && request.auth.uid in resource.data.admins; }
+      function ownKeyOnly(field) {
+        return request.resource.data.get(field, {}).diff(resource.data.get(field, {})).affectedKeys().hasOnly([request.auth.uid]);
+      }
+      allow get: if signedIn() && (resource == null || member() || resource.data.type == 'channel');
+      allow list: if signedIn() && (member() || resource.data.type == 'channel');
+      allow create: if signedIn() && request.auth.uid in request.resource.data.members && (
+        (request.resource.data.type == 'dm' && request.resource.data.members.size() <= 2
+          && request.resource.data.admins.size() == 0
+          && request.auth.uid in chat.split('_'))
+        || (request.resource.data.type in ['group', 'channel'] && request.resource.data.admins == [request.auth.uid]));
+      allow update: if signedIn() && (
+        (admin() && !changed().hasAny(['type']))
+        || (member() && changed().hasOnly(['readAt', 'deliveredAt']) && ownKeyOnly('readAt') && ownKeyOnly('deliveredAt'))
+        // member adds people when the group allows it
+        || (member() && resource.data.type == 'group' && !resource.data.onlyAdminsAdd
+            && changed().hasOnly(['members', 'names']) && request.resource.data.members.hasAll(resource.data.members))
+        // leave a group, or follow/unfollow a channel: only your own id may change
+        || (resource.data.type in ['group', 'channel'] && changed().hasOnly(['members'])
+            && request.resource.data.members.toSet().difference(resource.data.members.toSet()).hasOnly([request.auth.uid])
+            && resource.data.members.toSet().difference(request.resource.data.members.toSet()).hasOnly([request.auth.uid])
+            && (resource.data.type == 'channel' || !(request.auth.uid in request.resource.data.members))));
+
+      match /messages/{m} {
+        function c() { return get(/databases/$(db)/documents/chats/$(chat)).data; }
+        allow read: if signedIn() && (request.auth.uid in c().members || c().type == 'channel');
+        allow create: if signedIn() && request.resource.data.sender == request.auth.uid
+          && request.auth.uid in c().members
+          && (c().type == 'dm' || request.auth.uid in c().admins
+              || (c().type == 'group' && !c().onlyAdminsSend));
+        allow delete: if signedIn() && resource.data.sender == request.auth.uid;
+      }
+    }
+
+    match /statuses/{sid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.expiresAt <= request.time + duration.value(25, 'h')
+        && request.resource.data.path.matches('status/' + request.auth.uid + '/[A-Za-z0-9_-]+');
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      match /viewers/{uid} {
+        allow read: if me(uid) || me(get(/databases/$(db)/documents/statuses/$(sid)).data.uid);
+        allow create, update: if me(uid);
+      }
+    }
+
+    match /lives/{id} {
+      function canWatch(d) { return signedIn() && (d.hostId == request.auth.uid || d.visibility == 'public' || isMember(d.hostId)); }
+      allow read: if canWatch(resource.data);
+      allow create: if signedIn() && request.resource.data.hostId == request.auth.uid;
+      allow update: if signedIn() && resource.data.hostId == request.auth.uid && changed().hasOnly(['active']);
+      match /segments/{s} {
+        allow read: if canWatch(get(/databases/$(db)/documents/lives/$(id)).data);
+        allow create: if signedIn() && get(/databases/$(db)/documents/lives/$(id)).data.hostId == request.auth.uid;
+      }
+      match /chat/{m} {
+        allow read: if canWatch(get(/databases/$(db)/documents/lives/$(id)).data);
+        allow create: if canWatch(get(/databases/$(db)/documents/lives/$(id)).data)
+          && request.resource.data.uid == request.auth.uid;
+      }
+    }
+
+    match /calls/{id} {
+      function inCall(d) { return signedIn() && (d.caller == request.auth.uid || d.callee == request.auth.uid); }
+      allow read: if inCall(resource.data);
+      allow create: if signedIn() && request.resource.data.caller == request.auth.uid;
+      allow update: if inCall(resource.data) && changed().hasOnly(['state']);
+      match /segments/{s} {
+        allow read: if inCall(get(/databases/$(db)/documents/calls/$(id)).data);
+        allow create: if inCall(get(/databases/$(db)/documents/calls/$(id)).data)
+          && request.resource.data.from == request.auth.uid;
+      }
+    }
+  }
+}
