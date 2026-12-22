@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "470564912492",
+    "firebase_url": "https://patria-838f0-default-rtdb.firebaseio.com",
+    "project_id": "patria-838f0",
+    "storage_bucket": "patria-838f0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:470564912492:android:5cd59d3eefb7523a96c749",
+        "android_client_info": {
+          "package_name": "com.android.patria"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "470564912492-vt4pflp8db5prmnjnvla4jjo3up02bv7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.android.patria",
+            "certificate_hash": "33323cd3e5095cbdf6c0ec4a7f3624541c804604"
+          }
+        },
+        {
+          "client_id": "470564912492-si4libnhhd57lknm9fashh8tuuffq0a8.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDFSax58rRX9UV_kOOy1bKi4U0p37Gxw_8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "470564912492-si4libnhhd57lknm9fashh8tuuffq0a8.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
