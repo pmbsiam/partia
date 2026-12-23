@@ -15,6 +15,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "470564912492-k7qqr0rrbs4nskrdirs78k59v7bs1l9c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.android.patria",
+            "certificate_hash": "2f495bf8a5445961c27c2e343c80de916c0d25fe"
+          }
+        },
+        {
           "client_id": "470564912492-vt4pflp8db5prmnjnvla4jjo3up02bv7.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
