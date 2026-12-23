@@ -82,7 +82,7 @@ fun Context.sendFile(chat: String, uri: Uri, type: String, progress: (String) ->
 @Composable
 fun InboxScreen(go: (String) -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
-    val chats = liveQuery(myId) { db.collection("chats").whereArrayContains("members", myId).orderBy("lastAt", Query.Direction.DESCENDING).limit(100) }
+    val chats = liveQuery(myId) { db.collection("chats").whereArrayContains("members", myId).limit(200) }.newest("lastAt")
     val channels = liveQuery(tab == 2) { if (tab == 2) db.collection("chats").whereEqualTo("type", "channel").limit(100) else null }
     val type = listOf("dm", "group", "channel")[tab]
     Box(Modifier.fillMaxSize()) {

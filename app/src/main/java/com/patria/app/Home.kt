@@ -74,16 +74,16 @@ fun activeStatuses(): Query = db.collection("statuses").whereGreaterThan("expire
 fun HomeScreen(go: (String) -> Unit) {
     var sort by remember { mutableStateOf("Latest") }
     var category by remember { mutableStateOf("All") }
-    var limit by remember { mutableLongStateOf(15) }
-    val videos = liveQuery(sort, category, limit) {
+    var limit by remember { mutableIntStateOf(15) }
+    val all = liveQuery(category) {
         var q = publicVideos()
         if (category != "All") q = q.whereEqualTo("category", category)
-        q.orderBy(SORTS.getValue(sort), Query.Direction.DESCENDING).limit(limit)
+        q.limit(500)
     }
+    val videos = all.newest(SORTS.getValue(sort)).take(limit)
     val lives = liveQuery(Unit) {
-        db.collection("lives").whereEqualTo("active", true).whereEqualTo("visibility", "public")
-            .orderBy("createdAt", Query.Direction.DESCENDING).limit(10)
-    }
+        db.collection("lives").whereEqualTo("active", true).whereEqualTo("visibility", "public").limit(10)
+    }.newest()
     val statuses = liveQuery(Unit) { activeStatuses().limit(100) }
     val grid = rememberLazyGridState()
     val atEnd by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 2 } }
@@ -123,8 +123,7 @@ fun SearchScreen(go: (String) -> Unit, back: () -> Unit) {
     val q = norm(text)
     val token = q.split(" ").maxByOrNull { it.length }.orEmpty().take(12)
     val found = liveQuery(token) {
-        if (token.length < 2) null else publicVideos().whereArrayContains("searchTerms", token)
-            .orderBy("createdAt", Query.Direction.DESCENDING).limit(200)
+        if (token.length < 2) null else publicVideos().whereArrayContains("searchTerms", token).limit(200)
     }
     val rows = found.mapNotNull { v -> searchScore(v, q)?.let { v to it } }
         .filter { category == "All" || it.first.s("category") == category }
@@ -165,7 +164,7 @@ fun NotificationsScreen(go: (String) -> Unit, back: () -> Unit) {
 @Composable
 fun ShortsScreen(go: (String) -> Unit) {
     val ctx = LocalContext.current
-    val videos = liveQuery(Unit) { publicVideos().whereEqualTo("isShort", true).orderBy("createdAt", Query.Direction.DESCENDING).limit(50) }
+    val videos = liveQuery(Unit) { publicVideos().whereEqualTo("isShort", true).limit(100) }.newest()
     if (videos.isEmpty()) {
         Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No Shorts yet. Upload a vertical video under 3 minutes.", Modifier.padding(32.dp)) }
         return

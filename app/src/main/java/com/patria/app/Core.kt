@@ -104,6 +104,11 @@ fun searchScore(v: DocumentSnapshot, q: String): Int? {
     return (if (q in title) 120 else 0) + words.count { it in title } * 15
 }
 
+/* Sorting happens on the phone, so Firestore needs no composite indexes. */
+fun List<DocumentSnapshot>.newest(field: String = "createdAt") = sortedByDescending {
+    if (field == "createdAt" || field == "lastAt") it.millis(field).toDouble() else (it.get(field) as? Number)?.toDouble() ?: 0.0
+}
+
 /* ---------- live Firestore ---------- */
 @Composable
 fun liveQuery(vararg keys: Any?, query: () -> Query?): List<DocumentSnapshot> {

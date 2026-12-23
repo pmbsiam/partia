@@ -30,7 +30,7 @@ passes a syntax check only. Expect to fix some build errors on the first run.
   `2F:49:5B:F8:A5:44:59:61:C2:7C:2E:34:3C:80:DE:91:6C:0D:25:FE`
 - Create **Firestore** (production mode, `nam5` or `us-central1`).
 - Firestore → Rules: paste `firestore.rules` and Publish.
-- Firestore → Indexes: deploy with the command below, or open the link in each "index required" error.
+- Indexes are not needed for the app; it sorts on the phone.
 - Add document: collection `config`, document `app`, string field `fileServer` = your Worker address
   (`https://NAME.ACCOUNT.workers.dev`).
 

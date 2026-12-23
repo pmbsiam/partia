@@ -36,16 +36,16 @@ fun ChannelScreen(
     val videos = liveQuery(id) {
         val q = db.collection("videos").whereEqualTo("ownerId", id)
         (if (own) q else q.whereEqualTo("visibility", "public").whereEqualTo("published", true))
-            .orderBy("createdAt", Query.Direction.DESCENDING).limit(100)
-    }
+            .limit(500)
+    }.newest()
     val memberVideos = liveQuery(id, member) {
         if (own || !member) null else db.collection("videos").whereEqualTo("ownerId", id).whereEqualTo("visibility", "members")
-            .whereEqualTo("published", true).orderBy("createdAt", Query.Direction.DESCENDING).limit(50)
-    }
+            .whereEqualTo("published", true).limit(100)
+    }.newest()
     val posts = liveQuery(id, member) {
         val q = db.collection("posts").whereEqualTo("ownerId", id)
-        (if (own || member) q else q.whereEqualTo("membersOnly", false)).orderBy("createdAt", Query.Direction.DESCENDING).limit(50)
-    }
+        (if (own || member) q else q.whereEqualTo("membersOnly", false)).limit(100)
+    }.newest()
     val saved = liveQuery(own) { if (own) db.collection("users/$myId/saved").orderBy("at", Query.Direction.DESCENDING).limit(100) else null }
     val subs = liveQuery(own) { if (own) db.collection("users/$myId/subscriptions") else null }
     val members = liveQuery(own) { if (own) db.collection("channels/$myId/members") else null }
