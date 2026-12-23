@@ -7,7 +7,8 @@ const { onTaskDispatched } = require("firebase-functions/v2/tasks");
 const { defineSecret, defineString } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
-const { getStorage, getDownloadURL } = require("firebase-admin/storage");
+const { getStorage } = require("firebase-admin/storage");
+const { createHmac } = require("crypto");
 const { getMessaging } = require("firebase-admin/messaging");
 const { getFunctions } = require("firebase-admin/functions");
 const { execFile } = require("child_process");
@@ -27,11 +28,12 @@ const bucket = () => getStorage().bucket();
 const TELEGRAM_BOT_TOKEN = defineSecret("TELEGRAM_BOT_TOKEN");
 const TELEGRAM_WEBHOOK_SECRET = defineSecret("TELEGRAM_WEBHOOK_SECRET");
 const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
+const FILE_SIGNING_SECRET = defineSecret("FILE_SIGNING_SECRET"); // same value as the Worker's SIGNING_SECRET
+const FILE_SERVER_URL = defineString("FILE_SERVER_URL", { default: "" });
 const TELEGRAM_CHANNEL_ID = defineString("TELEGRAM_CHANNEL_ID", { default: "-1006008341351" });
 const TELEGRAM_OWNER_UID = defineString("TELEGRAM_OWNER_UID", { default: "" });
 
 const PART = 15 * 1024 * 1024;
-const LIMIT = 18 * 1024 * 1024;
 const BOT_DOWNLOAD_LIMIT = 20 * 1024 * 1024;
 const LADDER = [144, 240, 360, 480, 720, 1080];
 
@@ -48,20 +50,44 @@ function searchTerms(...fields) {
   }
   return [...out];
 }
-async function put(local, dest, contentType) {
-  await bucket().upload(local, { destination: dest, metadata: { contentType } });
-  return getDownloadURL(bucket().file(dest));
-}
-async function joinParts(prefix, out) {
-  const [files] = await bucket().getFiles({ prefix });
-  if (!files.length) throw new Error("No uploaded parts under " + prefix);
-  files.sort((a, b) => a.name.localeCompare(b.name));
-  const sink = fs.createWriteStream(out);
-  for (const f of files) {
-    await new Promise((res, rej) =>
-      f.createReadStream().on("error", rej).on("end", res).pipe(sink, { end: false }));
+/* ---------- files live in Telegram; same link format as worker/worker.js ---------- */
+const fileUrl = (fileId, type) => `${FILE_SERVER_URL.value().replace(/\/$/, "")}/f/${fileId}?t=${encodeURIComponent(type)}&s=${
+  createHmac("sha256", FILE_SIGNING_SECRET.value()).update(`${fileId}|${type}`).digest("hex")}`;
+const pack = (urls, partSize, total) => (urls.length === 1 ? urls[0] : `tg:${partSize}:${total}|${urls.join("|")}`);
+
+async function toTelegram(local, type) {
+  const size = fs.statSync(local).size, fd = fs.openSync(local, "r"), urls = [];
+  for (let at = 0; at < size; at += PART) {
+    const buf = Buffer.alloc(Math.min(PART, size - at));
+    fs.readSync(fd, buf, 0, buf.length, at);
+    for (let attempt = 0; ; attempt++) {
+      const form = new FormData();
+      form.append("chat_id", TELEGRAM_CHANNEL_ID.value());
+      form.append("disable_notification", "true");
+      form.append("disable_content_type_detection", "true");
+      form.append("document", new Blob([buf]), "patria.bin");
+      try {
+        const m = await tg("sendDocument", form);
+        urls.push(fileUrl((m.document || m.video || m.animation || m.audio).file_id, type));
+        break;
+      } catch (err) {
+        if (attempt >= 5) throw err;
+        await new Promise((r) => setTimeout(r, 1000 * (err.retryAfter || 3)));
+      }
+    }
   }
-  await new Promise((res) => sink.end(res));
+  fs.closeSync(fd);
+  return pack(urls, PART, size);
+}
+async function fromTelegram(value, out) {
+  const urls = value.startsWith("tg:") ? value.split("|").slice(1) : [value];
+  const server = FILE_SERVER_URL.value().replace(/\/$/, "");
+  for (let i = 0; i < urls.length; i++) {
+    if (!urls[i].startsWith(server + "/f/")) throw new Error("Not a Patria file link");
+    const r = await fetch(urls[i]);
+    if (!r.ok) throw new Error("File server " + r.status);
+    fs.writeFileSync(out, Buffer.from(await r.arrayBuffer()), { flag: i ? "a" : "w" });
+  }
 }
 
 /* ---------- push ---------- */
@@ -144,7 +170,7 @@ exports.onVideoWrite = onDocumentWritten("videos/{vid}", async (e) => {
 /* ---------- transcoding + captions ---------- */
 exports.onUpload = onDocumentCreated("videos/{vid}", async (e) => {
   const v = e.data.data();
-  if (v.kind !== "file" || !v.processing) return;
+  if (v.kind !== "file" || !v.renditions?.src || v.transcoded) return;
   await getFunctions().taskQueue(`locations/${REGION}/functions/transcode`)
     .enqueue({ videoId: e.params.vid }, { dispatchDeadlineSeconds: 1800 });
 });
@@ -169,7 +195,7 @@ const stamp = (t) => {
 };
 const vtt = (cues) => "WEBVTT\n\n" + cues.map((c) => `${stamp(c.start)} --> ${stamp(c.end)}\n${c.text}\n`).join("\n");
 
-async function captions(src, dir, vid, ffmpeg) {
+async function captions(src, dir, ffmpeg) {
   const key = OPENAI_API_KEY.value();
   if (!key || key === "none") return {};
   const chunk = 600; // 10 minute audio pieces stay far below Whisper's 25 MB limit
@@ -198,7 +224,7 @@ async function captions(src, dir, vid, ffmpeg) {
   const save = async (code, list) => {
     const file = path.join(dir, `${code}.vtt`);
     fs.writeFileSync(file, vtt(list));
-    out[code] = await put(file, `videos/${vid}/${code}.vtt`, "text/vtt");
+    out[code] = await toTelegram(file, "text/vtt");
   };
   await save(source, cues);
   try { // Bengali + English: translate whichever is missing
@@ -217,16 +243,17 @@ async function captions(src, dir, vid, ffmpeg) {
 }
 
 exports.transcode = onTaskDispatched({
-  timeoutSeconds: 1800, memory: "8GiB", cpu: 4, concurrency: 1, secrets: [OPENAI_API_KEY],
+  timeoutSeconds: 1800, memory: "8GiB", cpu: 4, concurrency: 1,
+  secrets: [OPENAI_API_KEY, TELEGRAM_BOT_TOKEN, FILE_SIGNING_SECRET],
   retryConfig: { maxAttempts: 2 }, rateLimits: { maxConcurrentDispatches: 3 },
 }, async (req) => {
   const vid = req.data.videoId, ref = db.doc(`videos/${vid}`);
   const v = (await ref.get()).data();
-  if (!v || !v.processing) return;
+  if (!v || v.transcoded || !v.renditions?.src) return;
   const ffmpeg = require("ffmpeg-static");
   const dir = tmpDir(), src = path.join(dir, "src");
   try {
-    await joinParts(`raw/${v.ownerId}/${vid}/`, src);
+    await fromTelegram(v.renditions.src, src);
     const info = await probe(src);
     const short = Math.min(info.w, info.h), wide = info.w >= info.h;
     let heights = LADDER.filter((h) => h <= short);
@@ -235,12 +262,6 @@ exports.transcode = onTaskDispatched({
       durationSec: Math.round(info.duration),
       isShort: !wide && info.duration <= 180,
     });
-    if (!v.thumb) {
-      const t = path.join(dir, "t.jpg");
-      await run(ffmpeg, ["-y", "-ss", String(Math.min(1, info.duration / 2)), "-i", src,
-        "-frames:v", "1", "-vf", "scale=640:-2", t]);
-      await ref.update({ thumb: await put(t, `videos/${vid}/thumb.jpg`, "image/jpeg") });
-    }
     for (const h of heights) { // lowest first so the video becomes playable early
       const out = path.join(dir, `${h}.mp4`);
       await run(ffmpeg, ["-y", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
@@ -248,19 +269,19 @@ exports.transcode = onTaskDispatched({
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", h < 360 ? "64k" : "128k", "-movflags", "+faststart", out],
       { maxBuffer: 64 * 1024 * 1024 });
-      await ref.update({ [`renditions.q${h}`]: await put(out, `videos/${vid}/${h}.mp4`, "video/mp4") });
+      await ref.update({ [`renditions.q${h}`]: await toTelegram(out, "video/mp4") });
       fs.unlinkSync(out);
     }
     if (info.audio) {
       try {
-        const c = await captions(src, dir, vid, ffmpeg);
+        const c = await captions(src, dir, ffmpeg);
         if (Object.keys(c).length) await ref.update({ captions: c });
       } catch (err) { logger.error("Captions failed", err); await ref.update({ captionError: true }); }
     }
-    await ref.update({ processing: false });
+    await ref.update({ transcoded: true });
   } catch (err) {
     logger.error("Transcode failed " + vid, err);
-    await ref.update({ processing: false, failed: true, notified: true });
+    await ref.update({ transcodeError: true }); // the original upload still plays
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -270,7 +291,6 @@ exports.onMessage = onDocumentCreated("chats/{chat}/messages/{msg}", async (e) =
   const chat = (await ref.get()).data();
   if (!chat) return;
   const preview = m.type === "text" ? m.text : { image: "Photo", video: "Video", voice: "Voice message", file: m.fileName }[m.type];
-  await ref.update({ lastText: String(preview || "").slice(0, 120), lastAt: m.createdAt, lastSender: m.sender });
   await push(chat.members.filter((u) => u !== m.sender), {
     kind: "chat", id: e.params.chat,
     title: chat.type === "dm" ? m.senderName : chat.name,
@@ -294,19 +314,13 @@ const tg = async (method, body) => {
     body instanceof FormData ? { method: "POST", body }
       : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json();
-  if (!j.ok) throw new Error(`Telegram ${method}: ${j.description}`);
+  if (!j.ok) throw Object.assign(new Error(`Telegram ${method}: ${j.description}`), { retryAfter: j.parameters?.retry_after });
   return j.result;
 };
-async function tgDownload(fileId, out, append = false) {
-  const f = await tg("getFile", { file_id: fileId });
-  const r = await fetch(`https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN.value()}/${f.file_path}`);
-  if (!r.ok) throw new Error("Telegram download " + r.status);
-  fs.writeFileSync(out, Buffer.from(await r.arrayBuffer()), { flag: append ? "a" : "w" });
-}
 const youtubeId = (s) => String(s || "").match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|live\/|embed\/))([\w-]{11})/)?.[1];
 
 exports.telegramWebhook = onRequest({
-  secrets: [TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET], memory: "1GiB", timeoutSeconds: 300,
+  secrets: [TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, FILE_SIGNING_SECRET],
 }, async (req, res) => {
   if (req.get("x-telegram-bot-api-secret-token") !== TELEGRAM_WEBHOOK_SECRET.value()) return void res.sendStatus(403);
   const post = req.body.channel_post;
@@ -330,79 +344,38 @@ async function importPost(post, owner) {
     trending: 0, renditions: {}, captions: {}, thumb: "", isShort: false, processing: false,
     searchTerms: searchTerms(title, caption, channel.name),
   };
-  const dir = tmpDir();
-  try {
-    const yt = youtubeId(caption);
-    // Split files posted as name.mp4.part1of3, name.mp4.part2of3, ... are joined into one video.
-    const part = post.document?.file_name?.match(/^(.*)\.part(\d+)of(\d+)$/);
-    if (part) {
-      const [, name, n, total] = part;
-      if (+total > 100 || +n < 1 || +n > +total) return;
-      const ref = db.doc(`telegramParts/${Buffer.from(name).toString("base64url").slice(0, 200)}`);
-      await ref.set({ total: +total, parts: { [n]: post.document.file_id } }, { merge: true });
-      const all = (await ref.get()).data();
-      if (Object.keys(all.parts).length < all.total) return;
-      const file = path.join(dir, "join");
-      for (let i = 1; i <= all.total; i++) await tgDownload(all.parts[i], file, i > 1);
-      await bucket().upload(file, { destination: `raw/${owner}/${id}/part000` });
-      await db.doc(`videos/${id}`).create({ ...base, title: name, kind: "file", processing: true });
-      await ref.delete();
-    } else if (yt) {
-      await db.doc(`videos/${id}`).create({ ...base, kind: "youtube", youtubeId: yt, thumb: `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` });
-    } else if (media) {
-      if (media.file_size <= BOT_DOWNLOAD_LIMIT) {
-        const file = path.join(dir, "v");
-        await tgDownload(media.file_id, file);
-        await bucket().upload(file, { destination: `raw/${owner}/${id}/part000` });
-        await db.doc(`videos/${id}`).create({ ...base, kind: "file", processing: true });
-      } else { // Bot API cannot download this; show a card that opens the Telegram post.
-        const link = post.chat.username ? `https://t.me/${post.chat.username}/${post.message_id}`
-          : `https://t.me/c/${String(post.chat.id).replace(/^-100/, "")}/${post.message_id}`;
-        const thumb = media.thumbnail || media.thumb;
-        if (thumb) {
-          const t = path.join(dir, "t.jpg");
-          await tgDownload(thumb.file_id, t);
-          base.thumb = await put(t, `videos/${id}/thumb.jpg`, "image/jpeg");
-        }
-        await db.doc(`videos/${id}`).create({ ...base, kind: "telegram", link });
-      }
+  const yt = youtubeId(caption);
+  const create = (extra) => db.doc(`videos/${id}`).create({ ...base, ...extra });
+  const thumbOf = (m) => { const t = m.thumbnail || m.thumb; return t ? fileUrl(t.file_id, "image/jpeg") : ""; };
+  // Files posted as name.mp4.part1of3, name.mp4.part2of3, ... are indexed as one video.
+  const part = post.document?.file_name?.match(/^(.*)\.part(\d+)of(\d+)$/);
+  if (part) {
+    const [, name, n, total] = part;
+    if (+total > 100 || +n < 1 || +n > +total || post.document.file_size > BOT_DOWNLOAD_LIMIT) return;
+    const ref = db.doc(`telegramParts/${Buffer.from(name).toString("base64url").slice(0, 200)}`);
+    await ref.set({ total: +total, parts: { [+n]: { id: post.document.file_id, size: post.document.file_size } } }, { merge: true });
+    const all = (await ref.get()).data();
+    if (Object.keys(all.parts).length < all.total) return;
+    const list = Array.from({ length: all.total }, (_, i) => all.parts[i + 1]);
+    if (list.slice(0, -1).some((p) => p.size !== list[0].size) || list.at(-1).size > list[0].size) {
+      return logger.warn("All parts except the last must be the same size: " + name);
     }
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-}
-
-/* ---------- Telegram: app -> channel (owner only), auto split above 18 MB ---------- */
-exports.postToTelegram = onCall({ secrets: [TELEGRAM_BOT_TOKEN], memory: "4GiB", timeoutSeconds: 1800 }, async (req) => {
-  if (!req.auth || req.auth.uid !== TELEGRAM_OWNER_UID.value()) throw new HttpsError("permission-denied", "Only the channel owner can post to Telegram");
-  const vid = String(req.data?.videoId || "");
-  if (!/^[\w-]{1,128}$/.test(vid)) throw new HttpsError("invalid-argument", "Bad id");
-  const v = (await db.doc(`videos/${vid}`).get()).data();
-  if (!v || v.ownerId !== req.auth.uid) throw new HttpsError("not-found", "Video not found");
-  const chat_id = TELEGRAM_CHANNEL_ID.value(), caption = `${v.title}\n\n${v.description || ""}`.slice(0, 1000);
-  if (v.kind === "youtube") {
-    await tg("sendMessage", { chat_id, text: `${caption}\nhttps://youtu.be/${v.youtubeId}` });
-    return { parts: 1 };
+    const src = pack(list.map((p) => fileUrl(p.id, "video/mp4")), list[0].size, list.reduce((s, p) => s + p.size, 0));
+    await create({ title: name, kind: "file", renditions: { src } });
+    await ref.delete();
+  } else if (yt) {
+    await create({ kind: "youtube", youtubeId: yt, thumb: `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` });
+  } else if (media) {
+    if (media.file_size <= BOT_DOWNLOAD_LIMIT) { // already in Telegram: only index it
+      await create({ kind: "file", thumb: thumbOf(media), durationSec: media.duration || 0,
+        renditions: { src: fileUrl(media.file_id, "video/mp4") } });
+    } else { // the Bot API cannot read this: show a card that opens the Telegram post
+      const link = post.chat.username ? `https://t.me/${post.chat.username}/${post.message_id}`
+        : `https://t.me/c/${String(post.chat.id).replace(/^-100/, "")}/${post.message_id}`;
+      await create({ kind: "telegram", link, thumb: thumbOf(media) });
+    }
   }
-  const dir = tmpDir(), src = path.join(dir, "src");
-  try {
-    await joinParts(`raw/${v.ownerId}/${vid}/`, src);
-    const size = fs.statSync(src).size;
-    const total = size > LIMIT ? Math.ceil(size / PART) : 1;
-    const fd = fs.openSync(src, "r");
-    for (let i = 0; i < total; i++) {
-      const buf = Buffer.alloc(total === 1 ? size : Math.min(PART, size - i * PART));
-      fs.readSync(fd, buf, 0, buf.length, i * PART);
-      const form = new FormData();
-      form.append("chat_id", chat_id);
-      form.append("caption", total === 1 ? caption : `${v.title} (part ${i + 1}/${total})`);
-      const field = total === 1 ? "video" : "document";
-      form.append(field, new Blob([buf]), total === 1 ? `${vid}.mp4` : `${vid}.mp4.part${i + 1}of${total}`);
-      await tg(total === 1 ? "sendVideo" : "sendDocument", form);
-      await db.doc(`videos/${vid}`).update({ telegramProgress: `Sending part ${i + 1}/${total}...` });
-    }
-    fs.closeSync(fd);
-    return { parts: total };
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
+}
 
 /* ---------- schedules ---------- */
 exports.publishScheduled = onSchedule("every 5 minutes", async () => {
@@ -426,7 +399,6 @@ exports.trending = onSchedule("every 60 minutes", async () => {
 exports.cleanup = onSchedule({ schedule: "every 30 minutes", timeoutSeconds: 540 }, async () => {
   const statuses = await db.collection("statuses").where("expiresAt", "<=", Timestamp.now()).limit(300).get();
   for (const d of statuses.docs) {
-    if (d.get("path")) await bucket().deleteFiles({ prefix: d.get("path") + "/" });
     await db.recursiveDelete(d.ref);
   }
   const old = Timestamp.fromMillis(Date.now() - 6 * 3600e3);

@@ -6,6 +6,9 @@ service cloud.firestore {
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function isMember(cid) { return signedIn() && exists(/databases/$(db)/documents/channels/$(cid)/members/$(request.auth.uid)); }
 
+    // Set by you in the Firebase console: { fileServer: "https://...workers.dev" }
+    match /config/{doc} { allow read: if signedIn(); }
+
     match /users/{uid} {
       allow read: if signedIn();
       allow create, update: if me(uid);
@@ -103,6 +106,10 @@ service cloud.firestore {
       allow update: if signedIn() && (
         (admin() && !changed().hasAny(['type']))
         || (member() && changed().hasOnly(['readAt', 'deliveredAt']) && ownKeyOnly('readAt') && ownKeyOnly('deliveredAt'))
+        // whoever may post also updates the inbox preview
+        || (member() && changed().hasOnly(['lastText', 'lastAt', 'lastSender'])
+            && request.resource.data.lastSender == request.auth.uid
+            && (resource.data.type == 'dm' || admin() || (resource.data.type == 'group' && !resource.data.onlyAdminsSend)))
         // member adds people when the group allows it
         || (member() && resource.data.type == 'group' && !resource.data.onlyAdminsAdd
             && changed().hasOnly(['members', 'names']) && request.resource.data.members.hasAll(resource.data.members))
@@ -126,8 +133,7 @@ service cloud.firestore {
     match /statuses/{sid} {
       allow read: if signedIn();
       allow create: if signedIn() && request.resource.data.uid == request.auth.uid
-        && request.resource.data.expiresAt <= request.time + duration.value(25, 'h')
-        && request.resource.data.path.matches('status/' + request.auth.uid + '/[A-Za-z0-9_-]+');
+        && request.resource.data.expiresAt <= request.time + duration.value(25, 'h');
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
       match /viewers/{uid} {
         allow read: if me(uid) || me(get(/databases/$(db)/documents/statuses/$(sid)).data.uid);

@@ -6,9 +6,8 @@ service firebase.storage {
     match /{area}/{uid}/{allPaths=**} {
       allow read: if request.auth != null && request.auth.uid == uid;
       allow write: if request.auth != null && request.auth.uid == uid
-        && area in ['raw', 'thumbs', 'chat', 'status', 'segments', 'avatars', 'posts']
-        && (request.resource == null || request.resource.size < 20 * 1024 * 1024
-            || (area == 'raw' && request.resource.size < 4096 * 1024 * 1024));
+        && area == 'segments'
+        && (request.resource == null || request.resource.size < 20 * 1024 * 1024);
     }
   }
 }

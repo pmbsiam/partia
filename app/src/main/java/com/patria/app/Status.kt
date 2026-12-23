@@ -38,9 +38,8 @@ fun StatusRow(statuses: List<DocumentSnapshot>, go: (String) -> Unit) {
             ctx.toast("Uploading status…")
             ctx.job {
                 val ref = db.collection("statuses").document()
-                val path = "status/$myId/${ref.id}"
-                val sent = ctx.upload(uri, path)
-                ref.set(mapOf("uid" to myId, "name" to myName, "photo" to myPhoto, "urls" to sent.urls, "path" to path,
+                val sent = ctx.upload(uri)
+                ref.set(mapOf("uid" to myId, "name" to myName, "photo" to myPhoto, "urls" to sent.urls,
                     "type" to if (type.startsWith("video/")) "video" else "image",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "expiresAt" to Timestamp(Date(System.currentTimeMillis() + 24 * 3600_000L)))).await()

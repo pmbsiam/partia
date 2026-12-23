@@ -42,6 +42,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
@@ -141,7 +142,12 @@ fun AuthScreen(done: () -> Unit) {
     }
     val google = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         go {
-            val account = GoogleSignIn.getSignedInAccountFromIntent(r.data).await()
+            val account = try {
+                GoogleSignIn.getSignedInAccountFromIntent(r.data).await()
+            } catch (e: ApiException) {
+                error(if (e.statusCode == 10) "Google sign-in is not set up: add this APK's SHA-1 in Firebase, then rebuild."
+                    else "Google sign-in failed (code ${e.statusCode})")
+            }
             auth.signInWithCredential(GoogleAuthProvider.getCredential(account.idToken, null)).await()
         }
     }

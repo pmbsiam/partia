@@ -83,7 +83,7 @@ fun PlayerSurface(player: ExoPlayer, modifier: Modifier, controls: Boolean = tru
 fun LoopPlayer(url: String, modifier: Modifier) {
     val ctx = LocalContext.current
     val player = remember(url) {
-        ExoPlayer.Builder(ctx).build().apply {
+        newPlayer(ctx).apply {
             setMediaItem(MediaItem.fromUri(url)); repeatMode = Player.REPEAT_MODE_ONE; prepare(); play()
         }
     }
@@ -112,7 +112,7 @@ fun VideoPlayer(v: DocumentSnapshot, modifier: Modifier, onFullscreen: () -> Uni
         else -> qualities.firstOrNull() ?: "src"
     }
     val url = renditions[key] as? String
-    val player = remember(v.id) { ExoPlayer.Builder(ctx).build().apply { playWhenReady = true } }
+    val player = remember(v.id) { newPlayer(ctx).apply { playWhenReady = true } }
     DisposableEffect(player) { onDispose { player.release() } }
     LaunchedEffect(url, captions.keys.joinToString()) {
         if (url == null) return@LaunchedEffect

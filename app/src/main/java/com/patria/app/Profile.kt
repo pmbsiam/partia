@@ -140,7 +140,7 @@ private fun EditChannel(ch: DocumentSnapshot, close: () -> Unit) {
     var about by remember { mutableStateOf(ch.s("about")) }
     val pick = picker("image/*") { uri ->
         ctx.job {
-            val url = ctx.upload(uri, "avatars/$myId/${System.currentTimeMillis()}").urls.first()
+            val url = ctx.upload(uri).urls.first()
             db.document("channels/$myId").update("photo", url).await()
             db.document("users/$myId").update("photo", url).await()
         }
