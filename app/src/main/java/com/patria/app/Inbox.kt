@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -56,13 +57,24 @@ suspend fun openDm(uid: String, name: String): String {
 
 fun sendText(chat: String, text: String) = sendMessage(db.collection("chats/$chat/messages").document().id, chat, mapOf("type" to "text", "text" to text))
 
-private fun sendMessage(id: String, chat: String, data: Map<String, Any>) =
-    db.document("chats/$chat/messages/$id").set(data + mapOf("sender" to myId, "senderName" to myName, "createdAt" to FieldValue.serverTimestamp()))
+private fun sendMessage(id: String, chat: String, data: Map<String, Any>): Task<Void> {
+    val preview = when (data["type"]) {
+        "text" -> data["text"] as String
+        "image" -> "Photo"
+        "video" -> "Video"
+        "voice" -> "Voice message"
+        else -> data["fileName"] as? String ?: "File"
+    }
+    return db.batch()
+        .set(db.document("chats/$chat/messages/$id"), data + mapOf("sender" to myId, "senderName" to myName, "createdAt" to FieldValue.serverTimestamp()))
+        .update(db.document("chats/$chat"), mapOf("lastText" to preview.take(120), "lastAt" to FieldValue.serverTimestamp(), "lastSender" to myId))
+        .commit()
+}
 
 fun Context.sendFile(chat: String, uri: Uri, type: String, progress: (String) -> Unit) = job {
     val id = db.collection("chats/$chat/messages").document().id
     try {
-        val sent = upload(uri, "chat/$myId/$id", progress)
+        val sent = upload(uri, progress)
         sendMessage(id, chat, mapOf("type" to type, "urls" to sent.urls, "fileName" to sent.name, "size" to sent.size)).await()
     } finally { progress("") }
 }

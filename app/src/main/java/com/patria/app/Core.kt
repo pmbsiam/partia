@@ -35,10 +35,12 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
+import org.json.JSONObject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.tasks.await
 import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Normalizer
 
@@ -127,11 +129,13 @@ fun liveDoc(path: String): DocumentSnapshot? {
     return doc
 }
 
-/* ---------- files: split above 18 MB into 15 MB parts, join on the other side ---------- */
-private const val PART = 15 * 1024 * 1024
-private const val LIMIT = 18 * 1024 * 1024
+/* ---------- files: 15 MB pieces stored in Telegram; Firestore keeps only the links ---------- */
+const val PART = 15 * 1024 * 1024
 
 data class Sent(val urls: List<String>, val size: Long, val name: String)
+
+/** One string for a whole file, so it fits in a single index field. */
+fun Sent.packed() = if (urls.size == 1) urls[0] else "tg:$PART:$size|" + urls.joinToString("|")
 
 fun Context.fileInfo(uri: Uri): Pair<String, Long> {
     if (uri.scheme == "file") File(uri.path!!).let { return it.name to it.length() }
@@ -144,44 +148,70 @@ fun Context.fileInfo(uri: Uri): Pair<String, Long> {
     return "file" to 0L
 }
 
-suspend fun Context.upload(uri: Uri, folder: String, progress: (String) -> Unit = {}): Sent {
+/** Address of the Cloudflare Worker, set once in Firestore at config/app, field fileServer. */
+private suspend fun fileServer(): String =
+    db.document("config/app").get().await().getString("fileServer")?.trim()?.trimEnd('/')?.takeIf { it.startsWith("https://") }
+        ?: error("File server is not set up. Add fileServer in Firestore config/app.")
+
+private suspend fun sendPart(server: String, type: String, data: ByteArray, size: Int): String {
+    val token = auth.currentUser!!.getIdToken(false).await().token
+    var failure = "Upload failed"
+    repeat(6) { attempt ->
+        val (code, body) = withContext(Dispatchers.IO) {
+            val c = URL("$server/upload?type=" + Uri.encode(type)).openConnection() as HttpURLConnection
+            try {
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.connectTimeout = 30_000
+                c.readTimeout = 180_000
+                c.setRequestProperty("Authorization", "Bearer $token")
+                c.setRequestProperty("Content-Type", "application/octet-stream")
+                c.setFixedLengthStreamingMode(size)
+                c.outputStream.use { it.write(data, 0, size) }
+                val code = c.responseCode
+                code to ((if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "")
+            } catch (e: IOException) {
+                0 to (e.message ?: "Network error")
+            } finally { c.disconnect() }
+        }
+        val json = runCatching { JSONObject(body) }.getOrNull()
+        if (code == 200 && json != null) return json.getString("url")
+        failure = json?.optString("error")?.takeIf { it.isNotEmpty() } ?: "Upload failed ($code)"
+        if (code in 400..499 && code != 429) error(failure)
+        // Telegram limits how fast a channel accepts files: wait as long as it asks.
+        delay(1000L * (json?.optInt("retryAfter")?.takeIf { it > 0 } ?: (attempt + 1) * 3))
+    }
+    error(failure)
+}
+
+suspend fun Context.upload(uri: Uri, progress: (String) -> Unit = {}): Sent {
     val (name, size) = fileInfo(uri)
     val type = contentResolver.getType(uri)
         ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
         ?: "application/octet-stream"
-    val meta = StorageMetadata.Builder().setContentType(type).build()
-    suspend fun put(file: Uri, index: Int, label: String): String {
-        val ref = store.reference.child("$folder/part%03d".format(index))
-        val task = ref.putFile(file, meta)
-        task.addOnProgressListener { progress("$label ${100 * it.bytesTransferred / it.totalByteCount.coerceAtLeast(1)}%") }
-        task.await()
-        return ref.downloadUrl.await().toString()
-    }
-    if (size in 1..LIMIT.toLong()) return Sent(listOf(put(uri, 0, "Uploading")), size, name)
+    val server = fileServer()
+    val expected = if (size > 0) ((size + PART - 1) / PART).toString() else "?"
     val urls = mutableListOf<String>()
     var total = 0L
-    val temp = File(cacheDir, "part-${System.nanoTime()}")
-    val expected = if (size > 0) ((size + PART - 1) / PART).toString() else "?"
-    withContext(Dispatchers.IO) { contentResolver.openInputStream(uri) }!!.use { input ->
-        val buf = ByteArray(64 * 1024)
+    val buffer = ByteArray(PART)
+    withContext(Dispatchers.IO) { contentResolver.openInputStream(uri) ?: error("Cannot open file") }.use { input ->
         while (true) {
-            val written = withContext(Dispatchers.IO) {
-                var w = 0
-                temp.outputStream().use { out ->
-                    while (w < PART) {
-                        val r = input.read(buf, 0, minOf(buf.size, PART - w))
-                        if (r < 0) break
-                        out.write(buf, 0, r); w += r
-                    }
+            val filled = withContext(Dispatchers.IO) {
+                var n = 0
+                while (n < PART) {
+                    val r = input.read(buffer, n, PART - n)
+                    if (r < 0) break
+                    n += r
                 }
-                w
+                n
             }
-            if (written == 0) break
-            urls += put(Uri.fromFile(temp), urls.size, "Sending part ${urls.size + 1}/$expected...")
-            total += written
+            if (filled == 0) break
+            progress("Sending part ${urls.size + 1}/$expected...")
+            urls += sendPart(server, type, buffer, filled)
+            total += filled
         }
     }
-    temp.delete()
+    check(urls.isNotEmpty()) { "The file is empty" }
     return Sent(urls, total, name)
 }
 

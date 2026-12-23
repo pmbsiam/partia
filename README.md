@@ -10,45 +10,62 @@ passes a syntax check only. Expect to fix some build errors on the first run.
 2. Open **Actions → Build Patria APK**. It runs on upload.
 3. Green: download `patria-apk`, unzip, install the APK. Red: copy the error from the log and send it to Claude.
 
-## 2. Firebase console (project patria-838f0)
-- Upgrade to the **Blaze** plan. Storage and Cloud Functions need it. Set a budget alert: transcoding,
-  live streaming and downloads cost money as usage grows.
-- Authentication: enable **Email/Password** and **Google**.
-- Project settings → your Android app → add SHA-1 (needed for Google sign-in):
-  `2F:49:5B:F8:A5:44:59:61:C2:7C:2E:34:3C:80:DE:91:6C:0D:25:FE`
-- Create **Firestore** (production mode, location `nam5` or `us-central1`) and **Storage**.
-  If your database already exists in another region, change `REGION` in `functions/index.js` and `Core.kt`.
-- Google Cloud console: enable **Cloud Translation API** (for Bengali/English captions).
+## Where things are stored
+- **Firestore:** only the index (titles, owners, links, messages).
+- **Telegram channel:** videos, thumbnails, photos, voice notes and files, in 15 MB pieces.
+  The pieces show up in the channel. Do not delete them, or those files stop playing.
+- **Firebase Storage:** only live/call segments (2 seconds each; too frequent for Telegram).
 
-## 3. Deploy the backend (works from a phone browser with Google Cloud Shell, shell.cloud.google.com)
-Upload this folder there, then:
+## 2. File server (Cloudflare Worker, free plan, works from a phone browser)
+1. dash.cloudflare.com → Workers & Pages → Create → Worker. Deploy, then **Edit code**, paste all of `worker/worker.js`, Deploy.
+2. Worker → Settings → Variables and Secrets. Add three **secrets**:
+   - `BOT_TOKEN`: a new token from @BotFather (`/revoke`)
+   - `CHAT_ID`: `-1006008341351`
+   - `SIGNING_SECRET`: any long random text
+3. Add your bot as **admin** of that channel.
+
+## 3. Firebase (project patria-838f0, free Spark plan is enough for this step)
+- Authentication: enable **Email/Password** and **Google**.
+- Project settings → your Android app → add SHA-1. **Google sign-in fails without this:**
+  `2F:49:5B:F8:A5:44:59:61:C2:7C:2E:34:3C:80:DE:91:6C:0D:25:FE`
+- Create **Firestore** (production mode, `nam5` or `us-central1`).
+- Firestore → Rules: paste `firestore.rules` and Publish.
+- Firestore → Indexes: deploy with the command below, or open the link in each "index required" error.
+- Add document: collection `config`, document `app`, string field `fileServer` = your Worker address
+  (`https://NAME.ACCOUNT.workers.dev`).
+
+In shell.cloud.google.com, inside this folder:
 
     npm i -g firebase-tools
     firebase login --no-localhost
+    firebase deploy --only firestore
+
+**With this much:** sign-in, upload, playback, feed, search, chat, groups, channels and status should work.
+
+## 4. Optional extras (need the paid Blaze plan)
+Like/subscriber/view/comment counts, push notifications, 144p–1080p versions, captions, scheduled publishing,
+auto import of Telegram posts, and live/calls run on Cloud Functions or Firebase Storage.
+
     cd functions && npm install && cd ..
-    firebase functions:secrets:set TELEGRAM_BOT_TOKEN        # paste a NEW token from @BotFather (/revoke)
-    firebase functions:secrets:set TELEGRAM_WEBHOOK_SECRET   # any long random word, letters and digits
-    firebase functions:secrets:set OPENAI_API_KEY            # for captions; type  none  to skip
+    firebase functions:secrets:set TELEGRAM_BOT_TOKEN
+    firebase functions:secrets:set FILE_SIGNING_SECRET       # same text as the Worker's SIGNING_SECRET
+    firebase functions:secrets:set TELEGRAM_WEBHOOK_SECRET   # any long random word
+    firebase functions:secrets:set OPENAI_API_KEY            # captions; type  none  to skip
     firebase deploy
 
-When asked for `TELEGRAM_OWNER_UID`: sign in to the app, open **You → Copy user ID**, paste it.
-(Before you have it, enter any word, then set it in `functions/.env` and deploy again.)
-
-If an upload stays on "Processing", check the function logs. A permission error from `onUpload` means the
-functions service account needs the **Cloud Tasks Enqueuer** and **Cloud Run Invoker** roles.
-
-## 4. Connect Telegram
-Add your bot as **admin** of channel `-1006008341351`, then run (with your two values):
+Answer the prompts: `FILE_SERVER_URL` = your Worker address, `TELEGRAM_OWNER_UID` = app → You → Copy user ID.
+In Google Cloud console enable **Cloud Translation API** for Bengali/English captions.
+Then connect Telegram posts:
 
     curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
       -d url=https://us-central1-patria-838f0.cloudfunctions.net/telegramWebhook \
       -d secret_token=<WEBHOOK_SECRET> -d 'allowed_updates=["channel_post"]'
 
 ## Limits to know
-- **Telegram:** a bot can download at most 20 MB. A larger video you post by hand in Telegram appears in the
-  feed as a card that opens Telegram. To get it playable in Patria, upload it in the app (and switch on
-  "Also post to my Telegram channel"), or post it as files named `video.mp4.part1of3`, `...part2of3`, each under 20 MB.
-  Inside Telegram, split parts show as separate files; inside Patria they are one video.
+- **Telegram:** a bot can read at most 20 MB per file, hence the pieces. A bigger video posted by hand in Telegram
+  appears as a card that opens Telegram. Telegram also slows fast uploads, so very large files take a while.
+  Telegram is not a guaranteed storage service: keep your own copy of important videos.
+- Deleting a video or status removes the index entry, not the pieces in Telegram.
 - **Transcoding** has a 30 minute limit per video. Very long or 4K uploads may fail.
 - **Live and calls** run about 6 seconds behind, by design. On calls, use earphones.
 - **Members** are added by the channel owner by @handle. There is no payment system.

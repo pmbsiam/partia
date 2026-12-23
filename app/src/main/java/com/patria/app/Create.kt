@@ -2,6 +2,9 @@ package com.patria.app
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,9 +21,35 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
 import java.util.Date
+
+private class VideoInfo(val seconds: Long = 0, val short: Boolean = false, val frame: File? = null)
+
+/** Length, shape and a thumbnail frame, read on the phone. */
+private suspend fun Context.readVideo(uri: Uri): VideoInfo = withContext(Dispatchers.IO) {
+    val r = MediaMetadataRetriever()
+    try {
+        r.setDataSource(this@readVideo, uri)
+        fun num(key: Int) = r.extractMetadata(key)?.toLongOrNull() ?: 0L
+        val seconds = num(MediaMetadataRetriever.METADATA_KEY_DURATION) / 1000
+        val rotated = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0L
+        val w = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+        val h = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+        val frame = r.getFrameAtTime(1_000_000)?.let { bitmap ->
+            File(cacheDir, "thumb_${System.nanoTime()}.jpg").also { f ->
+                f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            }
+        }
+        VideoInfo(seconds, (if (rotated) w > h else h > w) && seconds <= 180, frame)
+    } catch (e: RuntimeException) {
+        VideoInfo()
+    } finally { r.release() }
+}
 
 /** Visible while an upload runs, even if you leave the screen. */
 val uploadStatus = mutableStateOf("")
@@ -62,7 +91,6 @@ private fun VideoForm(go: (String) -> Unit) {
     var category by remember { mutableStateOf("Other") }
     var visibility by remember { mutableStateOf("Public") }
     var publishAt by remember { mutableLongStateOf(0L) }
-    var telegram by remember { mutableStateOf(false) }
     val pickVideo = picker("video/mp4") { file = it; if (title.isBlank()) title = ctx.fileInfo(it).first.substringBeforeLast('.') }
     val pickThumb = picker("image/*") { thumb = it }
     val yt = youtubeId(link)
@@ -83,7 +111,6 @@ private fun VideoForm(go: (String) -> Unit) {
                 c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), false).show()
         }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
     }) { Text(if (publishAt == 0L) "Pick date and time" else Date(publishAt).toString()) }
-    SwitchRow("Also post to my Telegram channel (owner only)", telegram) { telegram = it }
 
     val ready = title.isNotBlank() && (file != null || yt != null) && uploadStatus.value.isEmpty() &&
         (visibility != "Scheduled" || publishAt > System.currentTimeMillis())
@@ -97,11 +124,13 @@ private fun VideoForm(go: (String) -> Unit) {
                 val ref = db.collection("videos").document()
                 val channel = db.document("channels/$myId").get().await()
                 var thumbUrl = if (video == null && yt != null) "https://i.ytimg.com/vi/$yt/hqdefault.jpg" else ""
-                if (image != null) thumbUrl = app.upload(image, "thumbs/$myId/${ref.id}").urls.single()
+                if (image != null) thumbUrl = app.upload(image).urls.first()
                 var renditions = emptyMap<String, String>()
+                var info = VideoInfo()
                 if (video != null) {
-                    val sent = app.upload(video, "raw/$myId/${ref.id}") { uploadStatus.value = it }
-                    if (sent.urls.size == 1) renditions = mapOf("src" to sent.urls[0])
+                    info = app.readVideo(video)
+                    if (thumbUrl.isEmpty()) info.frame?.let { thumbUrl = app.upload(Uri.fromFile(it)).urls.first(); it.delete() }
+                    renditions = mapOf("src" to app.upload(video) { uploadStatus.value = it }.packed())
                 }
                 val tagList = tags.split(",").map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }.take(20)
                 val data = hashMapOf<String, Any>(
@@ -111,17 +140,13 @@ private fun VideoForm(go: (String) -> Unit) {
                     "visibility" to VISIBILITY.getValue(visibility), "published" to (visibility != "Scheduled"),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "kind" to if (video != null) "file" else "youtube", "youtubeId" to (if (video == null) yt ?: "" else ""),
-                    "processing" to (video != null), "thumb" to thumbUrl, "renditions" to renditions,
-                    "captions" to emptyMap<String, String>(), "isShort" to (video == null && "/shorts/" in link), "durationSec" to 0,
+                    "processing" to false, "thumb" to thumbUrl, "renditions" to renditions,
+                    "captions" to emptyMap<String, String>(), "isShort" to (info.short || (video == null && "/shorts/" in link)), "durationSec" to info.seconds,
                     "views" to 0, "likes" to 0, "dislikes" to 0, "commentCount" to 0, "trending" to 0,
                 )
                 if (visibility == "Scheduled") data["publishAt"] = Timestamp(Date(publishAt))
                 ref.set(data).await()
-                if (telegram) {
-                    uploadStatus.value = "Posting to Telegram…"
-                    functions.getHttpsCallable("postToTelegram").call(mapOf("videoId" to ref.id)).await()
-                }
-                app.toast(if (video != null) "Uploaded. Qualities and captions are processing." else "Published")
+                app.toast("Published")
             } finally { uploadStatus.value = "" }
         }
     }
@@ -151,7 +176,7 @@ private fun PostForm(go: (String) -> Unit) {
         ctx.job {
             try {
                 val ref = db.collection("posts").document()
-                val url = image?.let { ctx.upload(it, "posts/$myId/${ref.id}").urls.first() } ?: ""
+                val url = image?.let { ctx.upload(it).urls.first() } ?: ""
                 ref.set(mapOf("ownerId" to myId, "text" to text.trim(), "image" to url, "membersOnly" to members,
                     "options" to options.filter { it.isNotBlank() }, "counts" to emptyMap<String, Long>(),
                     "createdAt" to FieldValue.serverTimestamp())).await()
